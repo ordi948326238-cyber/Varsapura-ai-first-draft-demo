@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>风道原型 - ai给出的60分解和玩家自制的雷霆好玩解</title>
+<style>
+    body { margin: 0; padding: 0; display: flex; height: 100vh; background: #0f1115; color: #fff; font-family: "Microsoft YaHei", sans-serif; overflow: hidden; }
+    
+    #sidebar { width: 380px; min-width: 380px; background: #181b21; padding: 25px 20px; border-right: 1px solid #2a2e37; display: flex; flex-direction: column; z-index: 10; box-shadow: 5px 0 20px rgba(0,0,0,0.5); }
+    
+    #canvas-container { flex: 1; display: flex; justify-content: center; align-items: center; background: #0a0c10; position: relative; overflow: hidden; padding: 20px; box-sizing: border-box; }
+    
+    canvas { 
+        width: 100%; 
+        max-width: 1280px; 
+        max-height: 100%; 
+        aspect-ratio: 16 / 9; 
+        background: #11151c; 
+        box-shadow: inset 0 0 60px rgba(0,0,0,0.8), 0 0 20px rgba(0,0,0,0.5); 
+        cursor: crosshair; 
+        border: 1px solid #2a2e37;
+        border-radius: 4px;
+    }
+    
+    .btn { width: 100%; padding: 14px; margin: 6px 0; background: #22262e; border: 1px solid #3c424f; color: #fff; cursor: pointer; border-radius: 6px; font-weight: bold; transition: 0.2s; letter-spacing: 1px; }
+    .btn:hover { background: #2a2e37; }
+    .btn-ai-1 { border-color: #00ffcc; color: #00ffcc; }
+    .btn-ai-2 { border-color: #ffaa00; color: #ffaa00; }
+    .btn-play { background: #00ffcc; color: #000; font-size: 16px; margin-top: 20px; border: none; box-shadow: 0 0 15px rgba(0,255,204,0.3); }
+    .btn-play:hover { background: #00e6b8; transform: translateY(-2px); box-shadow: 0 5px 20px rgba(0,255,204,0.5); }
+    .btn-copy { background: #2b3340; border-color: #4a5568; margin-top: 10px; }
+    .btn-copy:hover { background: #3c4656; border-color: #00ffcc; color: #00ffcc; }
+    
+    #msg { padding: 12px; margin: 10px 0; font-size: 13px; border-radius: 4px; display: none; line-height: 1.5; word-break: break-all; white-space: pre-wrap; }
+    #wind-list { overflow-y: auto; flex: 1; margin-top: 15px; padding-right: 5px;}
+    .wind-card { background: #1e222a; padding: 12px; margin-bottom: 10px; font-size: 12px; border-radius: 6px; border-left: 3px solid #00ffcc; }
+    .slider-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    input[type="range"] { flex-grow: 1; accent-color: #00ffcc; cursor: pointer; }
+    .val-txt { width: 45px; text-align: right; font-family: monospace; color: #00ffcc; font-size: 14px;}
+    
+    .status-badge { position: absolute; top: 40px; font-size: 28px; font-weight: bold; color: #00ffcc; text-shadow: 0 0 15px rgba(0,255,204,0.5); display: none; pointer-events: none; z-index: 20;}
+</style>
+</head>
+<body>
+
+<div id="sidebar">
+    <h2 style="margin: 0 0 5px 0; color: #fff; letter-spacing: 1px;">风道引擎 -ai给第一稿普通解和玩家自制好玩解<span style="font-size:12px;color:#666;">v2.8 Final</span></h2>
+    <p style="font-size: 12px; color: #00ffcc; margin: 0 0 15px 0;">ai派蒙和玩家设计对比。</p>
+    
+    <div id="msg"></div>
+    
+    <button class="btn btn-ai-1" onclick="askAI('simple')">AI派蒙：给我一个解吧 (笨笨的ai派蒙生成60分解中，甚至可能跑不通)</button>
+    <button class="btn btn-ai-2" onclick="askAI('exciting')">玩家生成的雷霆版本</button>
+    
+    <button class="btn btn-play" onclick="startGame()">▶ 开始运行测试</button>
+    
+    <div style="display: flex; gap: 10px; margin-top: 10px;">
+        <button class="btn" onclick="resetBall()" style="background:#422; border-color:#844; flex: 1;">⏹ 归位</button>
+        <button class="btn" onclick="clearAllWinds()" style="flex: 1;">清空风场</button>
+    </div>
+
+    <button class="btn btn-copy" onclick="copyWindsState()">📋 提取并复制当前风场参数</button>
+    
+    <div id="wind-list"></div>
+</div>
+
+<div id="canvas-container">
+    <div id="win-status" class="status-badge">🎉 完美入洞！</div>
+    <canvas id="gameCanvas" width="1280" height="720"></canvas>
+</div>
+
+<script>
+// ================= 系统配置 =================
+const KEY = "ca1614ca-5afe-427f-83c4-e0e7d7c79c43";
+const MODEL = "doubao-1-5-pro-32k-250115";
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const winds = []; 
+
+let isPlaying = false; 
+let ball = {x: 100, y: 650, vx: 0, vy: 0, trail:[]};
+const platforms = [
+    {x: 50, y: 670, w: 120, h: 12, name: '起点', color: '#4aa1ff'}, 
+    {x: 580, y: 450, w: 150, h: 12, name: '中转台(障碍)', color: '#ff4a4a'}, 
+    {x: 1050, y: 250, w: 180, h: 12, name: '终点', color: '#00ffcc'}
+];
+
+let dragTarget = null;
+let dragType = null; 
+
+// ================= 新增核心逻辑：状态导出与剪贴板交互 =================
+async function copyWindsState() {
+    const msg = document.getElementById('msg');
+    
+    if (winds.length === 0) {
+        msg.style.display = "block";
+        msg.innerText = "⚠️ 当前场景没有任何风场可供保存。";
+        msg.style.background = "rgba(255,170,0,0.1)"; msg.style.color = "#ffaa00"; msg.style.borderLeftColor = "#ffaa00";
+        return;
+    }
+
+    // 1. 数据清洗与序列化：只提取核心参数并保留合理精度
+    const cleanWinds = winds.map(w => ({
+        x: Number(w.x.toFixed(1)),
+        y: Number(w.y.toFixed(1)),
+        angle: Number(w.angle.toFixed(1)),
+        force: Number(w.force.toFixed(2))
+    }));
+
+    const jsonString = JSON.stringify(cleanWinds, null, 2);
+
+    // 2. 调用系统 Clipboard API
+    try {
+        if (!navigator.clipboard) {
+            throw new Error("当前浏览器环境不支持 Clipboard API (需在 HTTPS 或 localhost 下运行)");
+        }
+        await navigator.clipboard.writeText(jsonString);
+        
+        // 3. UI 成功反馈
+        msg.style.display = "block";
+        msg.innerText = "✅ 状态已成功复制到剪贴板！\n" + jsonString;
+        msg.style.background = "rgba(0,255,204,0.1)"; msg.style.color = "#00ffcc"; msg.style.borderLeftColor = "#00ffcc";
+        
+    } catch (err) {
+        console.error("复制失败:", err);
+        msg.style.display = "block";
+        msg.innerText = "❌ 复制失败: " + err.message;
+        msg.style.background = "rgba(255,68,68,0.1)"; msg.style.color = "#ff4444"; msg.style.borderLeftColor = "#ff4444";
+    }
+}
+
+// ================= 原有核心逻辑 =================
+async function askAI(mode) {
+    resetBall(); 
+    
+    const msg = document.getElementById('msg');
+    msg.style.display = "block"; 
+    msg.innerText = "ai派蒙苦思冥想中...";
+    msg.style.background = "#22262e"; msg.style.color = "#fff"; msg.style.borderLeftColor = "#fff";
+
+    let prompt = "";
+    if (mode === 'simple') {
+        prompt = `作为风场关卡生成器，请输出一个可以引导小球(起点100,650)绕过障碍物(580,450)到达终点(1050,250)的风场配置。重力系数为0.08。
+【极度严格的输出要求】：
+1. 只能输出纯 JSON 数组，不要任何 Markdown 标签，不要解释性文字。
+2. JSON 数组内的 value 必须全部是浮点数（Number 类型）。
+3. 参考以下经过物理验证的基准参数进行输出（可加入最大不超过3%的数值微调扰动）：
+[
+  {"x": 160, "y": 600, "angle": -55, "force": 0.32},
+  {"x": 480, "y": 280, "angle": -15, "force": 0.16},
+  {"x": 880, "y": 220, "angle": 0, "force": 0.12}
+]`;
+} else {
+        prompt = `作为高级风场关卡生成器，请输出一个“玩家自创的完美大回环永动机”路线。小球起点(100,650)，用5个风场接力，让小球顺时针绕过中央障碍物(580,450)无限循环，且全程不需要玩家干预。
+【极度严格的输出要求】：
+1. 只能输出纯 JSON 数组，绝对不要 Markdown 标签，不要任何解释。
+2. JSON 内所有 value 必须为数字类型(Number)。
+3. 为了保证物理引擎的能量守恒与极限环稳定，请**严格复制以下验证过的黄金参数**进行输出（允许加入极其微小的不超过0.5%的扰动以体现生成感，但核心结构绝不可偏离）：
+[
+    {"x": 90.4, "y": 617.8, "angle": -66.2, "force": 0.2},
+    {"x": 190.2, "y": 427.3, "angle": -75.1, "force": 0.2},
+    {"x": 337, "y": 284.7, "angle": 3.3, "force": 0.2},
+    {"x": 972, "y": 503.1, "angle": -142.5, "force": 0.2},
+    {"x": 914.1, "y": 681.6, "angle": -88.8, "force": 0.2},
+    {"x": 762.3, "y": 616.8, "angle": -45, "force": 0.2},
+    {"x": 647.5, "y": 445.3, "angle": -165.4, "force": 0.2},
+    {"x": 494.7, "y": 623.8, "angle": -45, "force": 0.2},
+    {"x": 462.8, "y": 449.3, "angle": -45, "force": 0.2},
+    {"x": 627.5, "y": 683.6, "angle": -105.3, "force": 0.2}
+]`;
+    }
+
+    try {
+        const response = await fetch("https://ark.cn-beijing.volces.com/api/v3/chat/completions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${KEY}` },
+            body: JSON.stringify({
+                model: MODEL,
+                messages: [
+                    {role: "system", content: "你是一个只输出合法JSON数组的机器，不输出任何多余的文字或代码块符号(如```json)。"}, 
+                    {role: "user", content: prompt}
+                ],
+                temperature: 0.1
+            })
+        });
+
+        const data = await response.json();
+        if (data.error) throw new Error(`API 错误: ${data.error.message}`);
+
+        let content = data.choices[0].message.content;
+        
+        content = content.replace(/```json/gi, '').replace(/```/g, '').trim();
+        const jsonMatch = content.match(/\[[\s\S]*\]/);
+        if (!jsonMatch) throw new Error("大模型未返回有效的数组结构。");
+        
+        const parsedWinds = JSON.parse(jsonMatch[0]);
+        winds.length = 0; 
+        
+        parsedWinds.forEach(w => {
+            winds.push({
+                x: Number(w.x) || 0, 
+                y: Number(w.y) || 0, 
+                angle: Number(w.angle) || 0, 
+                force: Number(w.force) || 0.1, 
+                r: 85
+            });
+        });
+        
+        if (mode === 'simple') {
+            msg.innerText = "【普通解】已就绪。点击[开始运行测试]观察。";
+            msg.style.background = "rgba(0,255,204,0.1)"; msg.style.color = "#00ffcc"; msg.style.borderLeftColor = "#00ffcc";
+        } else {
+            msg.innerText = "【刺激解】：雷霆回旋大风场！";
+            msg.style.background = "rgba(255,170,0,0.1)"; msg.style.color = "#ffaa00"; msg.style.borderLeftColor = "#ffaa00";
+        }
+        
+        renderUI(); 
+    } catch(e) { 
+        console.error("生成拦截:", e);
+        msg.innerText = "生成出错: " + e.message; 
+        msg.style.background = "rgba(255,68,68,0.1)"; msg.style.color = "#ff4444"; msg.style.borderLeftColor = "#ff4444";
+    }
+}
+
+function startGame() { 
+    resetBall(); 
+    isPlaying = true; 
+    document.getElementById('win-status').style.display = 'none'; 
+}
+
+function resetBall() { 
+    isPlaying = false; 
+    ball.x = 100; ball.y = 650; 
+    ball.vx = 0; ball.vy = 0; 
+    ball.trail.length = 0; 
+    document.getElementById('win-status').style.display = 'none'; 
+}
+
+function clearAllWinds() { winds.length = 0; renderUI(); resetBall(); }
+
+function update() {
+    if (!isPlaying) return;
+
+    ball.vy += 0.08; 
+    
+    winds.forEach(w => {
+        let dx = ball.x - w.x;
+        let dy = ball.y - w.y;
+        if(Math.hypot(dx, dy) < w.r) {
+            let rad = (w.angle || 0) * Math.PI / 180;
+            ball.vx += Math.cos(rad) * (w.force || 0);
+            ball.vy += Math.sin(rad) * (w.force || 0);
+        }
+    });
+
+    ball.vx *= 0.992; 
+    ball.x += ball.vx; 
+    ball.y += ball.vy;
+
+    ball.trail.push({x: ball.x, y: ball.y});
+    if(ball.trail.length > 250) ball.trail.shift();
+
+    platforms.forEach(p => {
+        if(ball.x > p.x && ball.x < p.x + p.w && ball.y + 8 >= p.y && ball.y - 8 < p.y + p.h) {
+            if(ball.vy > 0) { 
+                ball.y = p.y - 8; 
+                if (p.name === '终点') {
+                    ball.vx = 0; ball.vy = 0; isPlaying = false; 
+                    document.getElementById('win-status').style.display = 'block'; 
+                } else {
+                    ball.vy *= -0.4; ball.vx *= 0.8; 
+                }
+            }
+        }
+    });
+
+    if(ball.y > canvas.height + 50 || ball.x < -50 || ball.x > canvas.width + 50) {
+        setTimeout(startGame, 300); 
+    }
+}
+
+function drawBlueprintGrid() {
+    ctx.strokeStyle = 'rgba(42, 46, 55, 0.5)';
+    ctx.lineWidth = 1;
+    for(let i = 0; i < canvas.width; i += 40) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, canvas.height); ctx.stroke();
+    }
+    for(let i = 0; i < canvas.height; i += 40) {
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(canvas.width, i); ctx.stroke();
+    }
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawBlueprintGrid();
+
+    platforms.forEach(p => {
+        ctx.fillStyle = p.color; 
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = p.color;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.shadowBlur = 0; 
+        
+        ctx.fillStyle = '#ffffff'; 
+        ctx.font = 'bold 14px sans-serif'; 
+        ctx.fillText(p.name, p.x, p.y + 28);
+    });
+
+    if(ball.trail.length > 1) {
+        ctx.beginPath(); ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)'; ctx.lineWidth = 2.5;
+        ctx.moveTo(ball.trail[0].x, ball.trail[0].y);
+        for(let i = 1; i < ball.trail.length; i++) ctx.lineTo(ball.trail[i].x, ball.trail[i].y);
+        ctx.stroke();
+    }
+
+    winds.forEach((w, i) => {
+        let isHoverPos = (dragTarget === w && dragType === 'pos');
+        
+        ctx.beginPath(); ctx.arc(w.x, w.y, w.r, 0, Math.PI * 2);
+        ctx.fillStyle = isHoverPos ? 'rgba(0, 255, 204, 0.15)' : 'rgba(0, 255, 204, 0.05)';
+        ctx.fill();
+        ctx.strokeStyle = isHoverPos ? 'rgba(0, 255, 204, 0.8)' : 'rgba(0, 255, 204, 0.3)'; 
+        ctx.lineWidth = 1.5; ctx.stroke();
+        
+        let rad = (w.angle || 0) * Math.PI / 180;
+        let lineLen = 35 + ((w.force || 0) * 100); 
+        let tipX = w.x + Math.cos(rad) * lineLen;
+        let tipY = w.y + Math.sin(rad) * lineLen;
+
+        ctx.beginPath(); ctx.moveTo(w.x, w.y); ctx.lineTo(tipX, tipY);
+        ctx.strokeStyle = '#00ffcc'; ctx.lineWidth = 3; ctx.stroke();
+        
+        ctx.beginPath(); ctx.arc(tipX, tipY, 9, 0, Math.PI * 2);
+        ctx.fillStyle = (dragTarget === w && dragType === 'angle') ? '#fff' : '#ffaa00';
+        ctx.fill();
+
+        ctx.fillStyle = '#fff'; ctx.font = "14px monospace"; 
+        ctx.fillText("F" + i, w.x - 8, w.y - w.r - 8);
+    });
+
+    ctx.beginPath(); ctx.arc(ball.x, ball.y, 10, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff'; 
+    ctx.shadowBlur = 20; 
+    ctx.shadowColor = isPlaying ? '#00ffcc' : '#ffffff';
+    ctx.fill(); 
+    ctx.shadowBlur = 0; 
+
+    update(); 
+    requestAnimationFrame(draw);
+}
+
+function getMousePos(e) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;   
+    const scaleY = canvas.height / rect.height; 
+    return {
+        x: (e.clientX - rect.left) * scaleX,
+        y: (e.clientY - rect.top) * scaleY
+    };
+}
+
+canvas.addEventListener('mousedown', e => {
+    const pos = getMousePos(e);
+
+    for (let i = winds.length - 1; i >= 0; i--) {
+        let w = winds[i];
+        let rad = (w.angle || 0) * Math.PI / 180;
+        let lineLen = 35 + ((w.force || 0) * 100); 
+        let tipX = w.x + Math.cos(rad) * lineLen;
+        let tipY = w.y + Math.sin(rad) * lineLen;
+
+        if (Math.hypot(pos.x - tipX, pos.y - tipY) < 20) {
+            dragTarget = w; dragTarget.uiIndex = i; dragType = 'angle'; return; 
+        }
+    }
+    
+    for (let i = winds.length - 1; i >= 0; i--) {
+        let w = winds[i];
+        if (Math.hypot(pos.x - w.x, pos.y - w.y) < w.r) {
+            dragTarget = w; dragTarget.uiIndex = i; dragType = 'pos'; return; 
+        }
+    }
+
+    winds.push({ x: pos.x, y: pos.y, angle: -45, force: 0.2, r: 85 });
+    renderUI(); resetBall();
+});
+
+canvas.addEventListener('mousemove', e => {
+    if (!dragTarget) return;
+    const pos = getMousePos(e);
+
+    if (dragType === 'pos') {
+        dragTarget.x = pos.x; dragTarget.y = pos.y;
+    } else if (dragType === 'angle') {
+        let newAngle = Math.atan2(pos.y - dragTarget.y, pos.x - dragTarget.x) * 180 / Math.PI;
+        dragTarget.angle = newAngle;
+        let idx = dragTarget.uiIndex;
+        if(document.getElementById(`slider-angle-${idx}`)) {
+            document.getElementById(`slider-angle-${idx}`).value = Math.round(newAngle);
+            document.getElementById(`txt-angle-${idx}`).innerText = Math.round(newAngle) + '°';
+        }
+    }
+});
+
+window.addEventListener('mouseup', () => { dragTarget = null; dragType = null; renderUI(); });
+
+function renderUI() {
+    document.getElementById('wind-list').innerHTML = winds.map((w, i) => `
+        <div class="wind-card">
+            <div style="display:flex; justify-content:space-between; margin-bottom:5px;">
+                <b style="color:#eee;">风场 F${i}</b><span style="color:#ff4444; cursor:pointer;" onclick="removeWind(${i})">✖ 移除</span>
+            </div>
+            <div class="slider-row">方向 <input type="range" id="slider-angle-${i}" min="-180" max="180" value="${Math.round(w.angle)}" oninput="updateWindParam(${i}, 'angle', this.value)"><span class="val-txt" id="txt-angle-${i}">${Math.round(w.angle)}°</span></div>
+            <div class="slider-row">推力 <input type="range" id="slider-force-${i}" min="0" max="0.5" step="0.01" value="${Number(w.force).toFixed(2)}" oninput="updateWindParam(${i}, 'force', this.value)"><span class="val-txt" id="txt-force-${i}">${Number(w.force).toFixed(2)}</span></div>
+        </div>
+    `).join('');
+}
+
+function updateWindParam(idx, prop, val) {
+    winds[idx][prop] = parseFloat(val);
+    document.getElementById(`txt-${prop}-${idx}`).innerText = prop === 'angle' ? val + '°' : Number(val).toFixed(2);
+    resetBall(); 
+}
+
+function removeWind(idx) { winds.splice(idx, 1); renderUI(); resetBall(); }
+
+// ================= 直接启动引擎 =================
+draw(); 
+</script>
+</body>
+</html>
